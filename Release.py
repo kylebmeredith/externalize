@@ -51,6 +51,8 @@ class Release:
 		version = str(major) + "." + str(minor) + "." + str(patch)
 		target.par.Toxversion = version
 
+		target.save(target.par.externaltox)
+
 		if (op(target.name)) : op(target.name).destroy()
 		copy = parent().copy(target)
 		copy.nodeX = 0
@@ -77,4 +79,4 @@ class Release:
 		savePath = f"{saveFolder}/{copy.name}_{version}.tox"
 		copy.save(savePath)
 
-		# copy.destroy()
+		copy.destroy()
