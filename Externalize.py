@@ -1,5 +1,4 @@
 import os
-import TDJSON
 import json
 
 OP_TABLE_NAME = "table_ops"
@@ -35,6 +34,24 @@ common_flags = [
 	"viewer",
 	"pickable"
 ]
+
+# Default values for common flags — only store flags that differ
+flag_defaults = {
+	"activeViewer": False,
+	"allowCooking": True,
+	"bypass": False,
+	"cloneImmune": False,
+	"current": False,
+	"display": False,
+	"lock": False,
+	"selected": False,
+	"render": True,
+	"python": False,
+	"showCustomOnly": False,
+	"showDocked": False,
+	"viewer": False,
+	"pickable": True
+}
 
 appearance = [
 	"color",
@@ -110,6 +127,25 @@ class ParameterTracker:
 				
 		return False
 
+def safe_relpath(path, start):
+	"""
+	Robust relative path calculation that handles path normalization
+	and different separator formats on the same drive.
+	"""
+	try:
+		# Normalize both paths to handle different separators and redundant components
+		norm_path = os.path.normpath(path)
+		norm_start = os.path.normpath(start)
+		
+		# Calculate relative path
+		rel_path = os.path.relpath(norm_path, norm_start)
+		
+		# Normalize the result to ensure consistent separators
+		return os.path.normpath(rel_path)
+	except (ValueError, OSError):
+		# Fallback to absolute path if relative path calculation fails
+		return os.path.normpath(path)
+
 class Externalize:
 	'''
 		The ExternalFiles class is used to handle working with both externalizing files, 
@@ -155,9 +191,9 @@ class Externalize:
 
 			if is_externalized:
 				selection = ui.messageBox(
-					"Overwrite External", 
-					"This component is already externalized. Would you like to save a new externalized version?",
-					buttons = ["Cancel", "Externalize to Default Folder", "Externalize to Custom Folder"]
+					"Save Component", 
+					"This component is already externalized. What would you like to do?",
+					buttons = ["Cancel", "Save Existing File", "Externalize to Default Folder", "Externalize to Custom Folder"]
 				)
 			else:
 				selection = ui.messageBox(
@@ -167,8 +203,12 @@ class Externalize:
 				)
 			
 			if (selection == 0): return
-			if (selection == 1): use_default_path = True
-			if (selection == 2): use_default_path = False
+			if is_externalized and (selection == 1):
+				# Save existing external file
+				self.Save_over_tox(selected_operator)
+				return
+			if (selection == 1 if not is_externalized else selection == 2): use_default_path = True
+			if (selection == 2 if not is_externalized else selection == 3): use_default_path = False
 
 			self.Save_tox(selected_operator, use_default_path=use_default_path)
 
@@ -177,9 +217,9 @@ class Externalize:
 
 			if is_externalized:
 				selection = ui.messageBox(
-					"Overwrite External", 
-					"This DAT is already externalized. Would you like to save a new externalized version?",
-					buttons = ["Cancel", "Externalize to Default Folder", "Externalize to Custom Folder"]
+					"Save DAT", 
+					"This DAT is already externalized. What would you like to do?",
+					buttons = ["Cancel", "Save Existing File", "Externalize to Default Folder", "Externalize to Custom Folder"]
 				)
 			else:
 				selection = ui.messageBox(
@@ -189,8 +229,13 @@ class Externalize:
 				)
 
 			if (selection == 0): return
-			if (selection == 1): use_default_path = True
-			if (selection == 2): use_default_path = False
+			if is_externalized and (selection == 1):
+				# Save existing external file
+				selected_operator.save(selected_operator.par.file)
+				self.Flash_bg("Bgcolor")
+				return
+			if (selection == 1 if not is_externalized else selection == 2): use_default_path = True
+			if (selection == 2 if not is_externalized else selection == 3): use_default_path = False
 
 			self.Save_dat(selected_operator, use_default_path=use_default_path)
 
@@ -208,6 +253,39 @@ class Externalize:
 			if self.Is_operator_dirty(op):
 				self.Save_over_tox(op)
 		self.Update_ops_table()
+		return
+
+	def Save_all_force(self):
+		"""
+		Save ALL external toxes regardless of dirty state or filter settings.
+		Useful for ensuring all external files are up-to-date on disk.
+		"""
+		saved_count = 0
+		error_count = 0
+
+		# Get all operators in the project that have external tox files
+		# Bypass the filter and dirty checks entirely
+		all_ops = []
+		for comp in root.findChildren(type=COMP):
+			if comp.par.externaltox.eval() != '':
+				# Skip clones
+				if self.is_inside_clone(comp) or self.is_clone(comp):
+					continue
+				all_ops.append(comp)
+
+		print(f"Save_all_force: Found {len(all_ops)} external operators")
+
+		for op in all_ops:
+			try:
+				self.Save_over_tox(op)
+				saved_count += 1
+			except Exception as e:
+				error_count += 1
+				print(f"Error saving {op.path}: {str(e)}")
+
+		# Update the table after saving
+		self.Update_ops_table()
+		print(f"Save_all_force complete: {saved_count} saved, {error_count} errors")
 		return
 
 	def Sync_on_save(self):
@@ -273,7 +351,8 @@ class Externalize:
 		elif save_folder.startswith(project_folder):
 			relative_folder = save_folder[len(project_folder)+1:]
 		else:
-			relative_folder = save_folder
+			# Convert absolute path to relative path from project folder using robust function
+			relative_folder = safe_relpath(save_folder, project_folder)
 
 		file_name = f"{selected_operator.name}.tox" if is_tox else f"{selected_operator.name}.py"
 
@@ -296,6 +375,58 @@ class Externalize:
 		selected_operator.par.syncfile = True
 		selected_operator.save(save_location)
 
+	def Get_par_json(self, par):
+		"""Serialize a single parameter to a compact dict"""
+		entry = {}
+		if par.mode == ParMode.CONSTANT:
+			entry["val"] = par.eval()
+		elif par.mode == ParMode.EXPRESSION:
+			entry["expr"] = par.expr
+		elif par.mode == ParMode.BIND:
+			entry["bind"] = par.bindExpr
+		elif par.mode == ParMode.EXPORT:
+			entry["export"] = True
+		return entry
+
+	def Get_non_default_pars(self, target_op):
+		"""Return only parameters whose value/mode differs from their default"""
+		pages = {}
+		for page in target_op.customPages:
+			pars = {}
+			for par in page.pars:
+				try:
+					entry = self.Get_par_json(par)
+					if entry:
+						pars[par.name] = entry
+				except:
+					continue
+			if pars:
+				pages[page.name] = pars
+
+		for page in target_op.pages:
+			pars = {}
+			for par in page.pars:
+				try:
+					# Skip if value matches default and mode is constant (the default mode)
+					if par.mode == ParMode.CONSTANT:
+						if par.isDefault:
+							continue
+					elif par.mode == par.defaultMode:
+						# Non-constant default mode — check if expression/bind matches default
+						if par.mode == ParMode.EXPRESSION and par.expr == par.defaultExpr:
+							continue
+						if par.mode == ParMode.BIND and par.bindExpr == par.defaultBindExpr:
+							continue
+
+					entry = self.Get_par_json(par)
+					if entry:
+						pars[par.name] = entry
+				except:
+					continue
+			if pars:
+				pages[page.name] = pars
+		return pages
+
 	def Get_op_json(self, target_op):
 		op_json = {}
 		if target_op.dock != None:
@@ -303,16 +434,32 @@ class Externalize:
 		if len(target_op.docked) > 0:
 			op_json["docked"] = [o.name for o in target_op.docked]
 		if len(target_op.tags) > 0:
-			op_json["tags"] = [tag for tag in target_op.tags]
+			op_json["tags"] = list(target_op.tags)
 		op_json["general"] = {f: getattr(target_op, f) for f in general_attributes if hasattr(target_op, f)}
-		op_json["flags"] = {f: getattr(target_op, f) for f in common_flags if hasattr(target_op, f)}
-		op_json["appearance"] = {f: getattr(target_op, f) for f in appearance if hasattr(target_op, f)}
-		op_json["inputs"] = [o.name for o in target_op.inputs]
-		op_json["outputs"] = [o.name for o in target_op.outputs]
-		# op_json["parameters"] = TDJSON.opToJSONOp(target_op, includeBuiltInPages=True)
 
-		# if target_op.isDAT:
-			# op_json["text"] = target_op.text
+		# Only store flags that differ from defaults
+		flags = {}
+		for f in common_flags:
+			if hasattr(target_op, f):
+				val = getattr(target_op, f)
+				if val != flag_defaults.get(f):
+					flags[f] = val
+		if flags:
+			op_json["flags"] = flags
+
+		op_json["appearance"] = {f: getattr(target_op, f) for f in appearance if hasattr(target_op, f)}
+
+		inputs = [o.name for o in target_op.inputs]
+		if inputs:
+			op_json["inputs"] = inputs
+		outputs = [o.name for o in target_op.outputs]
+		if outputs:
+			op_json["outputs"] = outputs
+
+		# Only non-default parameters
+		pars = self.Get_non_default_pars(target_op)
+		if pars:
+			op_json["parameters"] = pars
 
 		if len(target_op.children) > 0:
 			op_json["children"] = [self.Get_op_json(c) for c in target_op.children]
@@ -334,10 +481,15 @@ class Externalize:
 
 	def Save_tox_json(self, selected_operator, tox_path):
 		if not parent.save.par.Savecomponentjson: return
-		JSONOp = TDJSON.opToJSONOp(selected_operator, forceAttrLists=True)
-		tox_json_path = tox_path.replace(".tox", ".json")
+		JSONOp = self.Get_op_json(selected_operator)
+		# Convert relative path to absolute for file operations
+		if not os.path.isabs(tox_path):
+			absolute_tox_path = os.path.normpath(os.path.join(project.folder, tox_path))
+		else:
+			absolute_tox_path = tox_path
+		tox_json_path = absolute_tox_path.replace(".tox", ".json")
 		with open(tox_json_path, "w") as f:
-			json.dump(JSONOp, f, indent=4)
+			json.dump(JSONOp, f, indent=2)
 		return
 
 	def Save_tox(self, selected_operator, use_default_path=True):
@@ -345,7 +497,8 @@ class Externalize:
 		if not save_location: return
 
 		# if it already exists, ask to overwrite
-		if os.path.exists(save_location):
+		absolute_path_for_check = os.path.normpath(os.path.join(project.folder, save_location))
+		if os.path.exists(absolute_path_for_check):
 			confirmation = ui.messageBox(
 				"Overwrite External", 
 				f'The file {save_location} is already externalized. Would you like to overwrite it?',
@@ -354,8 +507,12 @@ class Externalize:
 			if (not confirmation): return
 		
 		# setup our module with the new external tox. If it is in the palette folder, use an expression
-		if (save_location.startswith(app.userPaletteFolder)):
-			selected_operator.par.externaltox.expr = f"app.userPaletteFolder + '{save_location[len(app.userPaletteFolder):]}'"
+		absolute_save_location = os.path.normpath(os.path.join(project.folder, save_location))
+		if (absolute_save_location.startswith(app.userPaletteFolder)):
+			relative_to_palette = safe_relpath(absolute_save_location, app.userPaletteFolder)
+			# Ensure forward slashes for TouchDesigner expressions
+			relative_to_palette = relative_to_palette.replace('\\', '/')
+			selected_operator.par.externaltox.expr = f"app.userPaletteFolder + '/{relative_to_palette}'"
 		else:
 			selected_operator.par.externaltox 			= save_location
 			
@@ -388,7 +545,6 @@ class Externalize:
 			targetOp.par[par].readOnly = True
 
 	def update_version_pars(self, target_op):
-		self.update_custom_str_par(target_op, "Author", "prismatic", "Author")
 		if target_op.par['Toxversion'] == None:
 			self.update_custom_str_par(target_op, "Toxversion", "1.0.0", "Tox Version")
 		self.update_custom_str_par(target_op, "Tdversion", app.version, "TD Version")

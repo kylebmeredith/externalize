@@ -8,6 +8,9 @@ class Release:
 	def __init__(self, ownerComp):
 		# The component to which this extension is attached
 		self.ownerComp = ownerComp
+		self.target = None
+		self.newName = None
+		self.newVersion = None
 
 	def unexternalizeOperator(self, op):
 		if op.isCOMP:
@@ -22,39 +25,42 @@ class Release:
 
 		return
 
-	def Release(self):
-		target = op(parent().par.Target)
-		if (target == None) : return
+	def onNameDialog(self, info):
+		# Handle name dialog callback
+		if info['button'] == 'OK':
+			self.newName = info['enteredText']
+			currentVersion = self.target.par.Toxversion.eval()
+			
+			# Now open the version dialog
+			op.TDResources.PopDialog.OpenDefault(
+				text='Update Version',
+				title='Release',
+				buttons=['OK', 'Cancel'],
+				callback=self.onVersionDialog,
+				textEntry=currentVersion,
+				escButton=2,
+				enterButton=1,
+				escOnClickAway=True
+			)
+		# If Cancel, do nothing
 
-		version = target.par.Toxversion.eval()
-		digits = version.split(".")
-		major = int(digits[0])
-		minor = int(digits[1])
-		patch = int(digits[2])
+	def onVersionDialog(self, info):
+		# Handle version dialog callback
+		if info['button'] == 'OK':
+			self.newVersion = info['enteredText']
+			# Now proceed with the release
+			self.doRelease()
+		# If Cancel, do nothing
 
-		selection = ui.messageBox(
-			"Version", 
-			"The current version is " + version + ". Would you like to increment the version?",
-			buttons = ["major", "minor", "patch", "none"]
-		)
+	def doRelease(self):
+		# Update the version
+		self.target.par.Toxversion = self.newVersion
 
-		if selection == 0:
-			major += 1
-			minor = 0
-			patch = 0
-		elif selection == 1:
-			minor += 1
-			patch = 0
-		elif selection == 2:
-			patch += 1
+		self.target.save(self.target.par.externaltox)
 
-		version = str(major) + "." + str(minor) + "." + str(patch)
-		target.par.Toxversion = version
-
-		target.save(target.par.externaltox)
-
-		if (op(target.name)) : op(target.name).destroy()
-		copy = parent().copy(target)
+		if (op(self.target.name)) : op(self.target.name).destroy()
+		copy = parent().copy(self.target)
+		copy.name = self.newName
 		copy.nodeX = 0
 		copy.nodeY = 0
 
@@ -73,10 +79,24 @@ class Release:
 
 		self.unexternalizeOperator(copy)
 
-		# copy.name = tdu.validName(f"{copy.name}_{version}")
-
 		saveFolder = ui.chooseFolder(title="Choose Release Folder")
-		savePath = f"{saveFolder}/{copy.name}_{version}.tox"
+		savePath = f"{saveFolder}/{self.newName}_{self.newVersion}.tox"
 		copy.save(savePath)
 
 		copy.destroy()
+
+	def Release(self):
+		self.target = op(parent().par.Target)
+		if (self.target == None) : return
+
+		# Start by opening the name dialog
+		op.TDResources.PopDialog.OpenDefault(
+			text='Update Name',
+			title='Release',
+			buttons=['OK', 'Cancel'],
+			callback=self.onNameDialog,
+			textEntry=self.target.name,
+			escButton=2,
+			enterButton=1,
+			escOnClickAway=True
+		)
